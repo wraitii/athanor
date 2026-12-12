@@ -21,26 +21,26 @@ semantic deviations, not a bid for full ECMAScript compatibility. See
 
 ```text
 JS source ─▶ Oxc ─▶ SSA Graph (JS / Regex / LowLevel / AArch64)
-                       ├─▶ direct AArch64 baseline (cold code, with OSR)
+                       ├─▶ optional direct AArch64 baseline (with OSR)
                        └─▶ inlining & region versioning ─▶ borrow/RC planning
                            ─▶ progressive lowering ─▶ AArch64 or Cranelift
 ```
 
-- **No interpreter or bytecode**: cold functions go through a fast direct
-  AArch64 baseline (or unoptimized lowering) and tier up via call thresholds or
-  loop OSR.
-- **One progressively-lowered graph**: high-level language ops (JS and a
-  spliced regular-expression dialect), mid-level runtime/memory ops, and
-  machine ops coexist in the same CFG. The AArch64 backend can consume
-  mid-level ops directly instead of lowering them to scalar primitives only to
-  pattern-match them back, while Cranelift runs extra lowering passes.
-- **Region versioning instead of interpreter deopt**: speculative optimizations
-  version regions on the graph, hoist guards outward, and fall back to generic
+- **Native code from the first call.** The default pipeline compiles generic
+  code and uses runtime feedback to specialize hot functions and loops.
+  `JS_JIT_OPT=baseline` enables a cheaper first tier with a direct AArch64
+  path for eligible functions.
+- **One progressively lowered graph.** Passes establish guarantees across the
+  graph while individual operations keep useful structure. For example, once
+  ownership is settled, an indexed load can still carry its base and index
+  into AArch64 instruction selection. The Cranelift path splits it into an
+  address calculation and a load.
+- **Region versioning.** The compiler specializes regions, hoists guards
+  outward, and recovers from failed checks through generic
   regions or extracted continuations compiled with cheaper baseline lowering.
-- **Compiler-planned reference counting**: instead of a tracing GC, static
-  borrow analysis and ownership planning run while high-level receiver
-  information is still present in the graph, avoiding retain/release traffic
-  where borrows can be proved.
+- **Compiler-planned reference counting.** Borrow analysis uses receiver
+  information while it is still present in the graph. The ownership planner
+  uses those proofs to avoid unnecessary retains and releases.
 
 ## Where it stands
 

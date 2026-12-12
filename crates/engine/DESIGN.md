@@ -14,29 +14,52 @@ entry point, `src/jit/semantic/` owns the shared graph and transformations, and
 
 ## Design goals
 
-The experiment explores a single evolving graph in the spirit of Maglev,
-without requiring one uniform instruction set or abstraction level throughout
-compilation. Operations can retain useful semantic structure until a consumer
-needs them lowered; the AArch64 backend can consume mid-level instructions.
-“Single graph” describes the organization of compilation, not a single fixed IR.
+Athanor experiments with how much of a compiler different frontends and
+backends can share. They share control flow, SSA values and the machinery for
+rewriting the graph. Each dialect can express operations at the level where
+its own analyses and transformations are most useful.
 
-The intention is to mostly skip an interpreter. Varying how much optimization
-runs on the graph should offer a range of compilation costs without requiring
-another execution tier. Required legalization and correctness work still have
-to run when optional optimizations are skipped.
+### Progressive lowering
 
-JavaScript is the first frontend and workload, but the design should leave room
-for other scripting languages. In particular, specialization machinery should
-be as independent of JS semantics as practical, with language-specific facts
-and operations supplied by the frontend and runtime. Supporting both JIT and
-AoT compilation is a longer-term goal; the current execution model is JIT.
+A phase can establish a guarantee across the graph while leaving individual
+operations at different levels of abstraction. For example, borrow analysis
+needs to see which receiver keeps a property value alive. It runs before
+helper lowering erases that relationship. The ownership planner then uses
+those borrow proofs to settle ownership across the function. At that point
+the graph can still contain property loads.
 
-The intended pass architecture is more ECS-like: passes declare the components
-they read and write, from which dependencies and invalidation can be derived.
-The inspiration is Bevy-style scheduling with some Salsa-like incremental
-computation, allowing extensions without a growing manually coordinated pass
-sequence. This is design intent; `FunctionState` and the explicit pipeline
-currently manage analyses and ordering.
+How far to lower an operation depends on its next consumer. Consider an
+indexed load after the shared passes have chosen representations and lowered
+ownership operations. AArch64 instruction selection can use the base, index
+and element format directly (`jit/aarch64/select.rs`). Cranelift preparation
+splits the same operation into an address calculation and a load
+(`jit/cranelift/legalize.rs`). Both paths rely on the same earlier proofs.
+Keeping the indexed form until this choice saves the native selector from
+having to rediscover it in pointer arithmetic.
+
+### Extending the compiler
+
+The aim is to let a frontend introduce operations and teach shared analyses
+about them incrementally. A backend can start with existing lowerings and
+later select individual operations directly. The regex dialect already
+exercises part of this design. Much of the optimizer still assumes JS
+semantics, as described under [Dialects and regular expressions](#dialects-and-regular-expressions).
+
+Specialization is a promising place to separate language policy from shared
+machinery. JS determines what a receiver shape implies and which writes can
+invalidate it. Placing guards and preserving a generic path are more general
+problems. An ahead-of-time vectorizer could use the same strategy to run a
+vector loop when a runtime check proves two buffers disjoint and a scalar
+loop otherwise. Reusing region versioning for AoT compilation remains a design
+goal. Athanor currently compiles at runtime.
+
+The motivation for an ECS-like pass model is extensibility. A backend could
+contribute information about supported addressing modes to an earlier
+optimization, or a frontend could supply facts useful during instruction
+selection. Passes would declare which components they read and write so the
+compiler could derive analysis dependencies and invalidation. Today
+`FunctionState` manages cached analyses and `semantic/pipeline.rs` explicitly
+orders the passes.
 
 ## Embedding and lifetime
 
@@ -231,7 +254,7 @@ not an independent high-level optimizer followed by a separate backend IR.
 4. Plan ownership while high-level information needed to prove borrows still
    exists. Lower storage and values, choose representations, insert boxing and
    conversions, then finalize runtime cleanup and ownership operations.
-5. Legalize the resulting scalar graph for the selected code generator.
+5. Lower any remaining operations the selected backend cannot consume directly.
 
 Pass order is significant. Facts, control-flow and effect analyses are cached in
 `FunctionState` and must be invalidated when transformations invalidate their
@@ -362,6 +385,10 @@ state and returns an exit selection and live outputs; if transfer is unavailable
 or declined, execution continues in the original loop. This is distinct from a
 function-entry replacement and does not apply to every loop. See
 `semantic/osr.rs` and `jit/osr.rs`.
+
+The default `full` mode uses the shared compiler for initial code. With
+`JS_JIT_OPT=baseline`, eligible AArch64 functions use the direct baseline
+compiler. Other functions use the shared compiler with reduced optimization.
 
 Direct AArch64 baseline code has an experimental entry into this machinery.
 Hot loop headers request an observing continuation covering the rest of the
